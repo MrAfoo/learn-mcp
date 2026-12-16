@@ -2,13 +2,15 @@
   "compilerOptions": {
     "target": "ES2024",
     "lib": ["ES2024"],
-    "module": "ESNext",
+    "module": "preserve",
     "moduleResolution": "bundler",
     "isolatedModules": true,
     "strict": true,
     "noEmit": true,
     "skipLibCheck": true,
-    "types": ["./worker-configuration.d.ts", "node", "@cloudflare/vitest-plugin/types"]
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true,
+    "types": ["@cloudflare/vitest-plugin/types"]
   },
-  "include": ["src/**/*.ts", "test/**/*.ts", "vitest.config.ts"]
+  "include": ["src", "test", "cloudflare.config.ts", "vite.config.ts", "vitest.config.ts", ".cloudflare/types"]
 }

@@ -26,7 +26,7 @@ test("returns the right greeting for each of 20 concurrent requests", async () =
             arguments: { name },
             _meta: {
               "io.modelcontextprotocol/protocolVersion": protocolVersion,
-              "io.modelcontextprotocol/clientInfo": { name: "step-01-test", version: "0.1.0" },
+              "io.modelcontextprotocol/clientInfo": { name: "step-02-test", version: "0.1.0" },
               "io.modelcontextprotocol/clientCapabilities": {},
             },
           },

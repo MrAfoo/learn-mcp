@@ -1,5 +1,5 @@
 {
-  "name": "learn-mcp-step-01",
+  "name": "learn-mcp-step-02",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -7,10 +7,11 @@
     "node": "^22.12.0 || ^24.0.0 || >=26.0.0"
   },
   "scripts": {
-    "dev": "wrangler dev",
-    "typecheck": "wrangler types && tsc",
+    "dev": "cf dev",
+    "build": "cf build",
+    "typecheck": "cf workers types && tsc",
     "test": "vitest run",
-    "deploy": "wrangler deploy"
+    "deploy": "cf deploy"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "2.4.0",
@@ -18,10 +19,17 @@
     "zod": "4.6.6"
   },
   "devDependencies": {
+    "@cloudflare/vite-plugin": "^2.0.0",
     "@cloudflare/vitest-plugin": "1.11.1",
     "@types/node": "24.19.5",
+    "cf": "^1.1.0",
     "typescript": "7.0.2",
-    "vitest": "5.1.2",
-    "wrangler": "4.172.1"
+    "vite": "npm:@voidzero-dev/vite-plus-core@1.4.0",
+    "vite-plus": "1.4.0",
+    "vitest": "5.0.5"
+  },
+  "overrides": {
+    "vite": "npm:@voidzero-dev/vite-plus-core@1.4.0",
+    "vitest": "5.0.5"
   }
 }

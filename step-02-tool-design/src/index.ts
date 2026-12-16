@@ -3,7 +3,7 @@ import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
 
 function createServer() {
-  const server = new McpServer({ name: "learn-mcp-step-01", version: "0.1.0" });
+  const server = new McpServer({ name: "learn-mcp-step-02", version: "0.1.0" });
 
   server.registerTool(
     "greet",
