@@ -199,6 +199,41 @@ test("list_notes returns summaries filtered by tag", async () => {
   expect(listed).not.toHaveProperty("body");
 });
 
+test("list_notes treats blank tags as no filter", async () => {
+  const tagged = await createNote({
+    title: `Blank tagged ${crypto.randomUUID()}`,
+    tags: ["sales"],
+  });
+  const untagged = await createNote({
+    title: `Blank untagged ${crypto.randomUUID()}`,
+    tags: [],
+  });
+
+  const unfiltered = await callTool("list_notes", { limit: 50 });
+  expect(unfiltered.result.isError).toBeUndefined();
+  const expectedIds = (unfiltered.result.structuredContent?.notes as unknown as NoteSummary[])
+    .map((note) => note.id);
+
+  for (const blankTag of ["", "   "]) {
+    const response = await callTool("list_notes", { tag: blankTag, limit: 50 });
+    expect(response.result.isError).toBeUndefined();
+    const notes = response.result.structuredContent?.notes as unknown as NoteSummary[];
+    const ids = notes.map((note) => note.id);
+    expect(new Set(ids)).toEqual(new Set(expectedIds));
+    expect(ids).toContain(tagged.id);
+    expect(ids).toContain(untagged.id);
+  }
+});
+
+test("list_notes rejects an invalid tag", async () => {
+  const response = await callTool("list_notes", { tag: "foo" });
+
+  expect(response.result.isError).toBe(true);
+  const text = response.result.content[0]?.text;
+  expect(text).toContain("list_notes");
+  expect(text).toContain("general");
+});
+
 test("delete_note removes the note", async () => {
   const created = await createNote({ title: `Delete ${crypto.randomUUID()}` });
 
@@ -327,13 +362,34 @@ test("prompts/get tells the model to use notes tools and resources", async () =>
   expect(taggedText).toContain("note://{id}");
 });
 
-test("prompts/get rejects an unknown tag", async () => {
+test("prompts/get treats blank tags as no filter", async () => {
+  const unfiltered = await callRpc<PromptGetResult>("prompts/get", {
+    name: "summarize_notes",
+    arguments: {},
+  }, "summarize_notes");
+  expect(unfiltered.error).toBeUndefined();
+
+  for (const blankTag of ["", "   "]) {
+    const response = await callRpc<PromptGetResult>("prompts/get", {
+      name: "summarize_notes",
+      arguments: { tag: blankTag },
+    }, "summarize_notes");
+
+    expect(response.error).toBeUndefined();
+    expect(response.result?.messages).toEqual(unfiltered.result?.messages);
+  }
+});
+
+test("prompts/get rejects an invalid tag", async () => {
   const response = await callRpc<PromptGetResult>("prompts/get", {
     name: "summarize_notes",
-    arguments: { tag: "unknown" },
+    arguments: { tag: "foo" },
   }, "summarize_notes");
 
   expect(response.result).toBeUndefined();
   expect(response.error?.code).toBe(-32602);
+  expect(response.error?.message).toContain("summarize_notes");
+  expect(response.error?.message).toContain("tag");
+  expect(response.error?.message).toContain("general");
 });
 

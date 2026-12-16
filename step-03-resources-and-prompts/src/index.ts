@@ -11,6 +11,14 @@ const NOTE_KEY_PREFIX = "note:";
 const NOTE_TAGS = ["general", "sales", "support", "follow-up"] as const;
 
 const noteTagSchema = z.enum(NOTE_TAGS);
+const optionalNoteTagSchema = z.preprocess(
+  (value) => {
+    if (typeof value !== "string") return value;
+    const trimmed = value.trim();
+    return trimmed === "" ? undefined : trimmed;
+  },
+  noteTagSchema.optional(),
+);
 const noteSchema = z.object({
   id: z.uuid(),
   title: z.string().min(1).max(200),
@@ -119,8 +127,8 @@ function createServer() {
       description:
         "Summarize saved notes, optionally filtered to one tag. Uses the notes tools and resources to read the notes first.",
       argsSchema: z.object({
-        tag: noteTagSchema.optional().describe(
-          "Optional tag to summarize: general, sales, support or follow-up.",
+        tag: optionalNoteTagSchema.describe(
+          "Optional tag to summarize: general, sales, support or follow-up. Empty or whitespace is treated as no tag.",
         ),
       }),
     },
@@ -156,7 +164,9 @@ function createServer() {
       description:
         "Return note summaries without bodies, newest first by default. Supports filtering by tag and limiting the result count. Use get_note when the full note body is needed.",
       inputSchema: z.object({
-        tag: noteTagSchema.optional().describe("Return only notes carrying this tag."),
+        tag: optionalNoteTagSchema.describe(
+          "Return only notes carrying this tag. Empty or whitespace returns all notes.",
+        ),
         sort: z.enum(["newest", "oldest"]).default("newest")
           .describe("Order notes by creation time. Defaults to newest."),
         limit: z.number().int().min(1).max(50).default(20)
