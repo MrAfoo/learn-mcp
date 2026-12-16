@@ -112,6 +112,43 @@ function createServer() {
     },
   );
 
+  server.registerPrompt(
+    "summarize_notes",
+    {
+      title: "Summarize Notes",
+      description:
+        "Summarize saved notes, optionally filtered to one tag. Uses the notes tools and resources to read the notes first.",
+      argsSchema: z.object({
+        tag: noteTagSchema.optional().describe(
+          "Optional tag to summarize: general, sales, support or follow-up.",
+        ),
+      }),
+    },
+    ({ tag }) => ({
+      description: tag
+        ? `Summarize notes tagged ${tag}`
+        : "Summarize all saved notes",
+      messages: [{
+        role: "user" as const,
+        content: {
+          type: "text" as const,
+          text: tag
+            ? [
+                `Summarize my notes tagged "${tag}".`,
+                `Use the list_notes tool with tag "${tag}" to find matching notes, then read each note's full text with the get_note tool or its note://{id} resource.`,
+                "Base the summary only on the notes you retrieve, and say clearly if no notes match that tag.",
+              ].join(" ")
+            : [
+                "Summarize all of my saved notes.",
+                "Use the list_notes tool to find them, then read each note's full text with the get_note tool or its note://{id} resource.",
+                "Group related notes by theme or tag, mention note titles or IDs where useful, and base the summary only on the notes you retrieve.",
+                "Say clearly if there are no notes.",
+              ].join(" "),
+        },
+      }],
+    }),
+  );
+
   server.registerTool(
     "list_notes",
     {

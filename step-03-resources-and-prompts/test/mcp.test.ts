@@ -47,6 +47,28 @@ type ResourceSummary = {
   mimeType?: string;
 };
 
+type PromptSummary = {
+  name: string;
+  title?: string;
+  description?: string;
+  arguments?: Array<{
+    name: string;
+    description?: string;
+    required?: boolean;
+  }>;
+};
+
+type PromptGetResult = {
+  description?: string;
+  messages: Array<{
+    role: string;
+    content: {
+      type: string;
+      text?: string;
+    };
+  }>;
+};
+
 async function callRpc<T>(
   method: string,
   params: Record<string, unknown>,
@@ -257,6 +279,59 @@ test("resources/read returns invalid params for a missing note", async () => {
   const uri = `note://${crypto.randomUUID()}`;
 
   const response = await callRpc<unknown>("resources/read", { uri }, uri);
+
+  expect(response.result).toBeUndefined();
+  expect(response.error?.code).toBe(-32602);
+});
+
+test("prompts/list exposes summarize_notes with an optional tag argument", async () => {
+  const response = await callRpc<{ prompts: PromptSummary[] }>("prompts/list", {});
+
+  expect(response.error).toBeUndefined();
+  const prompt = response.result?.prompts.find((candidate) => candidate.name === "summarize_notes");
+  expect(prompt).toMatchObject({
+    name: "summarize_notes",
+    title: "Summarize Notes",
+  });
+  expect(prompt?.arguments).toContainEqual(
+    expect.objectContaining({ name: "tag", required: false }),
+  );
+  expect(prompt?.arguments?.find((argument) => argument.name === "tag")?.description)
+    .toContain("sales");
+});
+
+test("prompts/get tells the model to use notes tools and resources", async () => {
+  const allNotes = await callRpc<PromptGetResult>("prompts/get", {
+    name: "summarize_notes",
+    arguments: {},
+  }, "summarize_notes");
+
+  expect(allNotes.error).toBeUndefined();
+  const allText = allNotes.result?.messages[0]?.content.text ?? "";
+  expect(allNotes.result?.messages[0]?.role).toBe("user");
+  expect(allText).toContain("list_notes");
+  expect(allText).toContain("get_note");
+  expect(allText).toContain("note://{id}");
+  expect(allText).toContain("all of my saved notes");
+
+  const tagged = await callRpc<PromptGetResult>("prompts/get", {
+    name: "summarize_notes",
+    arguments: { tag: "sales" },
+  }, "summarize_notes");
+
+  expect(tagged.error).toBeUndefined();
+  const taggedText = tagged.result?.messages[0]?.content.text ?? "";
+  expect(taggedText).toContain('"sales"');
+  expect(taggedText).toContain("list_notes");
+  expect(taggedText).toContain("get_note");
+  expect(taggedText).toContain("note://{id}");
+});
+
+test("prompts/get rejects an unknown tag", async () => {
+  const response = await callRpc<PromptGetResult>("prompts/get", {
+    name: "summarize_notes",
+    arguments: { tag: "unknown" },
+  }, "summarize_notes");
 
   expect(response.result).toBeUndefined();
   expect(response.error?.code).toBe(-32602);
