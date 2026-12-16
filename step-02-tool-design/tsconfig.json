@@ -12,5 +12,5 @@
     "verbatimModuleSyntax": true,
     "types": ["@cloudflare/vitest-plugin/types"]
   },
-  "include": ["src", "test", "cloudflare.config.ts", "vite.config.ts", "vitest.config.ts", ".cloudflare/types"]
+  "include": ["src", "examples", "test", "cloudflare.config.ts", "vite.config.ts", "vitest.config.ts", ".cloudflare/types"]
 }
