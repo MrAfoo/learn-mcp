@@ -1,49 +1,158 @@
-import { exports } from "cloudflare:workers";
+import { env, exports } from "cloudflare:workers";
 import { expect, test } from "vitest";
 
-test("returns the right greeting for each of 20 concurrent requests", async () => {
-  const protocolVersion = "2026-07-28";
-  const names = Array.from({ length: 20 }, (_, index) => `Guest ${index + 1}`);
+const PROTOCOL_VERSION = "2026-07-28";
+let nextRequestId = 1;
 
-  await Promise.all(
-    names.map(async (name) => {
-      const response = await exports.default.fetch("http://localhost/mcp", {
-        method: "POST",
-        headers: {
-          host: "localhost",
-          "content-type": "application/json",
-          accept: "application/json, text/event-stream",
-          "mcp-protocol-version": protocolVersion,
-          "mcp-method": "tools/call",
-          "mcp-name": "greet",
-        },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: 1, // Independent requests can reuse a JSON-RPC ID.
-          method: "tools/call",
-          params: {
-            name: "greet",
-            arguments: { name },
-            _meta: {
-              "io.modelcontextprotocol/protocolVersion": protocolVersion,
-              "io.modelcontextprotocol/clientInfo": { name: "step-02-test", version: "0.1.0" },
-              "io.modelcontextprotocol/clientCapabilities": {},
-            },
-          },
-        }),
-      });
+type Note = {
+  id: string;
+  title: string;
+  body: string;
+  tags: string[];
+  createdAt: string;
+};
 
-      const greeting = `Hello, ${name}!`;
-      expect(response.status).toBe(200);
-      expect(response.headers.has("mcp-session-id")).toBe(false);
-      expect(await response.json()).toMatchObject({
-        jsonrpc: "2.0",
-        id: 1,
-        result: {
-          content: [{ type: "text", text: greeting }],
-          structuredContent: { greeting },
+type NoteSummary = Omit<Note, "body">;
+
+type ToolCallResponse = {
+  jsonrpc: "2.0";
+  id: number;
+  result: {
+    content: Array<{ type: string; text: string }>;
+    structuredContent?: Record<string, unknown>;
+    isError?: boolean;
+  };
+};
+
+async function callTool(name: string, args: Record<string, unknown>): Promise<ToolCallResponse> {
+  const id = nextRequestId++;
+  const response = await exports.default.fetch("http://localhost/mcp", {
+    method: "POST",
+    headers: {
+      host: "localhost",
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      "mcp-protocol-version": PROTOCOL_VERSION,
+      "mcp-method": "tools/call",
+      "mcp-name": name,
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id,
+      method: "tools/call",
+      params: {
+        name,
+        arguments: args,
+        _meta: {
+          "io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
+          "io.modelcontextprotocol/clientInfo": { name: "step-02-test", version: "0.1.0" },
+          "io.modelcontextprotocol/clientCapabilities": {},
         },
-      });
+      },
     }),
+  });
+
+  expect(response.status).toBe(200);
+  expect(response.headers.has("mcp-session-id")).toBe(false);
+  return await response.json() as ToolCallResponse;
+}
+
+async function createNote(overrides: Partial<Pick<Note, "title" | "body" | "tags">> = {}): Promise<Note> {
+  const response = await callTool("create_note", {
+    title: overrides.title ?? `Test note ${crypto.randomUUID()}`,
+    body: overrides.body ?? "A note created by the test suite.",
+    tags: overrides.tags ?? ["general"],
+  });
+
+  expect(response.result.isError).toBeUndefined();
+  return response.result.structuredContent as unknown as Note;
+}
+
+test("create_note persists a note in the NOTES KV namespace", async () => {
+  const title = `Create ${crypto.randomUUID()}`;
+  const response = await callTool("create_note", {
+    title,
+    body: "Follow up with the distributor before Friday.",
+    tags: ["sales", "sales", "follow-up"],
+  });
+
+  expect(response.result.isError).toBeUndefined();
+  const note = response.result.structuredContent as unknown as Note;
+  expect(note).toMatchObject({
+    title,
+    body: "Follow up with the distributor before Friday.",
+    tags: ["sales", "follow-up"],
+  });
+  expect(note.id).toMatch(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
   );
+  expect(Number.isNaN(Date.parse(note.createdAt))).toBe(false);
+
+  const stored = await env.NOTES.get<Note>(`note:${note.id}`, "json");
+  expect(stored).toEqual(note);
+});
+
+test("get_note returns the full note by ID", async () => {
+  const created = await createNote({
+    title: `Get ${crypto.randomUUID()}`,
+    body: "This is the full note body.",
+  });
+
+  const response = await callTool("get_note", { noteId: created.id });
+
+  expect(response.result.isError).toBeUndefined();
+  expect(response.result.structuredContent).toEqual(created);
+  expect(response.result.content[0]?.text).toContain("This is the full note body.");
+});
+
+test("list_notes returns summaries filtered by tag", async () => {
+  const first = await createNote({
+    title: `List A ${crypto.randomUUID()}`,
+    tags: ["support"],
+  });
+  const second = await createNote({
+    title: `List B ${crypto.randomUUID()}`,
+    tags: ["support", "follow-up"],
+  });
+
+  const response = await callTool("list_notes", { tag: "support", limit: 50 });
+
+  expect(response.result.isError).toBeUndefined();
+  const notes = response.result.structuredContent?.notes as unknown as NoteSummary[];
+  const ids = notes.map((note) => note.id);
+  expect(ids).toContain(first.id);
+  expect(ids).toContain(second.id);
+
+  const listed = notes.find((note) => note.id === second.id);
+  expect(listed).toMatchObject({
+    title: second.title,
+    tags: second.tags,
+    createdAt: second.createdAt,
+  });
+  expect(listed).not.toHaveProperty("body");
+});
+
+test("delete_note removes the note", async () => {
+  const created = await createNote({ title: `Delete ${crypto.randomUUID()}` });
+
+  const response = await callTool("delete_note", { noteId: created.id });
+
+  expect(response.result.isError).toBeUndefined();
+  expect(response.result.structuredContent).toEqual({
+    noteId: created.id,
+    deleted: true,
+  });
+  expect(await env.NOTES.get(`note:${created.id}`)).toBeNull();
+});
+
+test("get_note returns a recoverable not-found error after deletion", async () => {
+  const created = await createNote({ title: `Missing ${crypto.randomUUID()}` });
+  await callTool("delete_note", { noteId: created.id });
+
+  const response = await callTool("get_note", { noteId: created.id });
+
+  expect(response.result.isError).toBe(true);
+  const text = response.result.content[0]?.text;
+  expect(text).toContain(`Note ${created.id} not found`);
+  expect(text).toContain("list_notes");
 });

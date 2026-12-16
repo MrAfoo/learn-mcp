@@ -1,71 +1,209 @@
+import { env } from "cloudflare:workers";
 import { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
+
+const NOTE_KEY_PREFIX = "note:";
+const NOTE_TAGS = ["general", "sales", "support", "follow-up"] as const;
+
+const noteTagSchema = z.enum(NOTE_TAGS);
+const noteSchema = z.object({
+  id: z.uuid(),
+  title: z.string().min(1).max(200),
+  body: z.string().min(1).max(10_000),
+  tags: z.array(noteTagSchema).max(5),
+  createdAt: z.iso.datetime(),
+});
+const noteSummarySchema = noteSchema.omit({ body: true });
+
+type Note = z.infer<typeof noteSchema>;
+
+function noteKey(id: string): string {
+  return `${NOTE_KEY_PREFIX}${id}`;
+}
+
+async function getStoredNote(id: string): Promise<Note | null> {
+  const stored = await env.NOTES.get<unknown>(noteKey(id), "json");
+  if (stored === null) return null;
+  return noteSchema.parse(stored);
+}
+
+async function listStoredNotes(): Promise<Note[]> {
+  const keys: string[] = [];
+  let cursor: string | undefined;
+
+  do {
+    const page = await env.NOTES.list({ prefix: NOTE_KEY_PREFIX, cursor });
+    keys.push(...page.keys.map((key) => key.name));
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
+
+  const notes = await Promise.all(
+    keys.map(async (key) => {
+      const stored = await env.NOTES.get<unknown>(key, "json");
+      return stored === null ? null : noteSchema.parse(stored);
+    }),
+  );
+
+  return notes.filter((note): note is Note => note !== null);
+}
+
+function noteNotFound(noteId: string) {
+  return {
+    isError: true,
+    content: [{
+      type: "text" as const,
+      text: `Note ${noteId} not found. Use list_notes to find a valid note ID.`,
+    }],
+  };
+}
 
 function createServer() {
   const server = new McpServer({ name: "learn-mcp-step-02", version: "0.1.0" });
 
   server.registerTool(
-    "greet",
+    "list_notes",
     {
-      description: "Return a friendly greeting for a person by name.",
+      title: "List Notes",
+      description:
+        "Return note summaries without bodies, newest first by default. Supports filtering by tag and limiting the result count. Use get_note when the full note body is needed.",
       inputSchema: z.object({
-        name: z.string().trim().min(1, "Enter a non-blank name.").max(200)
-          .describe("Name of the person to greet."),
+        tag: noteTagSchema.optional().describe("Return only notes carrying this tag."),
+        sort: z.enum(["newest", "oldest"]).default("newest")
+          .describe("Order notes by creation time. Defaults to newest."),
+        limit: z.number().int().min(1).max(50).default(20)
+          .describe("Maximum notes to return. Defaults to 20; hard cap is 50."),
       }),
-      outputSchema: z.object({ greeting: z.string() }),
-      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+      outputSchema: z.object({ notes: z.array(noteSummarySchema) }),
+      annotations: {
+        title: "List Notes",
+        readOnlyHint: true,
+        destructiveHint: false,
+        openWorldHint: false,
+      },
     },
-    ({ name }) => {
-      const greeting = `Hello, ${name}!`;
+    async ({ tag, sort, limit }) => {
+      const storedNotes = await listStoredNotes();
+      const matchingNotes = tag
+        ? storedNotes.filter((note) => note.tags.includes(tag))
+        : storedNotes;
+
+      matchingNotes.sort((left, right) => {
+        const comparison = left.createdAt.localeCompare(right.createdAt);
+        return sort === "oldest" ? comparison : -comparison;
+      });
+
+      const notes = matchingNotes.slice(0, limit).map((note) => ({
+        id: note.id,
+        title: note.title,
+        tags: note.tags,
+        createdAt: note.createdAt,
+      }));
+      const text = notes.length === 0 ? "No notes found." : JSON.stringify(notes, null, 2);
+
       return {
-        content: [{ type: "text", text: greeting }],
-        structuredContent: { greeting },
+        content: [{ type: "text", text }],
+        structuredContent: { notes },
       };
     },
   );
 
   server.registerTool(
-    "get_time",
+    "get_note",
     {
-      description: "Return the current date and time in the requested IANA timezone. Defaults to UTC.",
+      title: "Get Note",
+      description:
+        "Return one note's full title, body, tags and creation time by ID. Note IDs come from list_notes or create_note.",
       inputSchema: z.object({
-        timezone: z.string().trim().max(100)
-          .regex(/^[A-Za-z]/, "Use an IANA timezone name such as UTC or Asia/Karachi.")
-          .default("UTC")
-          .describe("IANA timezone such as Asia/Karachi or America/New_York. Defaults to UTC."),
+        noteId: z.uuid().describe("ID of the note to retrieve."),
       }),
-      outputSchema: z.object({
-        timezone: z.string(),
-        localTime: z.string(),
-        utcTime: z.iso.datetime(),
-      }),
-      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+      outputSchema: noteSchema,
+      annotations: {
+        title: "Get Note",
+        readOnlyHint: true,
+        destructiveHint: false,
+        openWorldHint: false,
+      },
     },
-    ({ timezone }) => {
-      let formatter: Intl.DateTimeFormat;
-      try {
-        formatter = new Intl.DateTimeFormat("en-GB", {
-          timeZone: timezone,
-          dateStyle: "medium",
-          timeStyle: "long",
-        });
-      } catch (error) {
-        if (!(error instanceof RangeError)) throw error;
-        return {
-          isError: true,
-          content: [{
-            type: "text",
-            text: `Invalid IANA timezone ${JSON.stringify(timezone)}. Use a name such as UTC or Asia/Karachi.`,
-          }],
-        };
-      }
+    async ({ noteId }) => {
+      const note = await getStoredNote(noteId);
+      if (!note) return noteNotFound(noteId);
 
-      const now = new Date();
-      const localTime = formatter.format(now);
       return {
-        content: [{ type: "text", text: `${localTime} (${timezone})` }],
-        structuredContent: { timezone, localTime, utcTime: now.toISOString() },
+        content: [{ type: "text", text: JSON.stringify(note, null, 2) }],
+        structuredContent: note,
+      };
+    },
+  );
+
+  server.registerTool(
+    "create_note",
+    {
+      title: "Create Note",
+      description:
+        "Create and persist a note in Workers KV. Returns the generated note ID, title, body, tags and creation time for later retrieval or deletion.",
+      inputSchema: z.object({
+        title: z.string().trim().min(1, "Enter a non-blank title.").max(200)
+          .describe("Short note title, up to 200 characters."),
+        body: z.string().trim().min(1, "Enter non-blank note text.").max(10_000)
+          .describe("Note text, up to 10,000 characters."),
+        tags: z.array(noteTagSchema).max(5).default([])
+          .describe("Optional labels for filtering. Duplicates are removed; max 5 tags."),
+      }),
+      outputSchema: noteSchema,
+      annotations: {
+        title: "Create Note",
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    async ({ title, body, tags }) => {
+      const note: Note = {
+        id: crypto.randomUUID(),
+        title,
+        body,
+        tags: [...new Set(tags)],
+        createdAt: new Date().toISOString(),
+      };
+
+      await env.NOTES.put(noteKey(note.id), JSON.stringify(note));
+
+      return {
+        content: [{ type: "text", text: `Created note ${note.id}: ${note.title}` }],
+        structuredContent: note,
+      };
+    },
+  );
+
+  server.registerTool(
+    "delete_note",
+    {
+      title: "Delete Note",
+      description:
+        "Permanently remove one note by ID. Returns the deleted note ID. Deletion is irreversible.",
+      inputSchema: z.object({
+        noteId: z.uuid().describe("ID of the note to delete."),
+      }),
+      outputSchema: z.object({ noteId: z.uuid(), deleted: z.boolean() }),
+      annotations: {
+        title: "Delete Note",
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    async ({ noteId }) => {
+      const note = await getStoredNote(noteId);
+      if (!note) return noteNotFound(noteId);
+
+      await env.NOTES.delete(noteKey(noteId));
+
+      return {
+        content: [{ type: "text", text: `Deleted note ${noteId}.` }],
+        structuredContent: { noteId, deleted: true },
       };
     },
   );
