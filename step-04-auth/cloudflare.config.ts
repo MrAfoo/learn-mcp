@@ -8,6 +8,7 @@ export default defineConfig({
     entrypoint,
     env: {
       NOTES: bindings.kv({id: "3356729bc11649e6b532fa16d9b6257e"}),
+      AUTH_DB: bindings.d1({ id : "1833d605-9c6f-4130-8963-ae976891701b"}),
     },
   },
 });
