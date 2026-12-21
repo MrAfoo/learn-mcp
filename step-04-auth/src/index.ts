@@ -1,4 +1,6 @@
 import { env } from "cloudflare:workers";
+import { requireMcpAuth } from "@better-auth/mcp";
+import type { JWTPayload } from "jose";
 import {
   McpServer,
   ResourceNotFoundError,
@@ -6,8 +8,23 @@ import {
 } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
+import { auth } from "./auth";
+
+const signInPage = () => new Response('<!doctype html><html><body><h1>Sign in to Stockroom</h1><form method="post" action="/api/auth/sign-in/email"><input name="email" type="email" required><input name="password" type="password" required><button type="submit">Sign in</button></form><h2>Create an account</h2><form method="post" action="/api/auth/sign-up/email"><input name="name" required><input name="email" type="email" required><input name="password" type="password" required><button type="submit">Sign up</button></form></body></html>', { headers: { 'content-type': 'text/html; charset=utf-8' } });
+const consentPage = () => new Response('<!doctype html><html><body><h1>Approve access</h1><p>Approve this connector for your Stockroom account.</p><form method="post" action="/api/auth/oauth2/consent"><button type="submit">Approve</button></form></body></html>', { headers: { 'content-type': 'text/html; charset=utf-8' } });
 
 const NOTE_KEY_PREFIX = "note:";
+type Principal = { userId: string; orgId: string; currentRole: () => Promise<string | null> };
+
+function notePrefix(principal: Principal): string {
+  return `org:${principal.orgId}:user:${principal.userId}:${NOTE_KEY_PREFIX}`;
+}
+function noteKey(principal: Principal, id: string): string {
+  return `${notePrefix(principal)}${id}`;
+}
+function denied(message: string, status = 403) {
+  return { isError: true, content: [{ type: "text" as const, text: `HTTP ${status}: ${message}` }] };
+}
 const NOTE_TAGS = ["general", "sales", "support", "follow-up"] as const;
 
 const noteTagSchema = z.enum(NOTE_TAGS);
@@ -30,22 +47,18 @@ const noteSummarySchema = noteSchema.omit({ body: true });
 
 type Note = z.infer<typeof noteSchema>;
 
-function noteKey(id: string): string {
-  return `${NOTE_KEY_PREFIX}${id}`;
-}
-
-async function getStoredNote(id: string): Promise<Note | null> {
-  const stored = await env.NOTES.get<unknown>(noteKey(id), "json");
+async function getStoredNote(principal: Principal, id: string): Promise<Note | null> {
+  const stored = await env.NOTES.get<unknown>(noteKey(principal, id), "json");
   if (stored === null) return null;
   return noteSchema.parse(stored);
 }
 
-async function listStoredNotes(): Promise<Note[]> {
+async function listStoredNotes(principal: Principal): Promise<Note[]> {
   const keys: string[] = [];
   let cursor: string | undefined;
 
   do {
-    const page = await env.NOTES.list({ prefix: NOTE_KEY_PREFIX, cursor });
+    const page = await env.NOTES.list({ prefix: notePrefix(principal), cursor });
     keys.push(...page.keys.map((key) => key.name));
     cursor = page.list_complete ? undefined : page.cursor;
   } while (cursor);
@@ -70,12 +83,13 @@ function noteNotFound(noteId: string) {
   };
 }
 
-function createServer() {
+function createServer(principal: Principal) {
   const server = new McpServer({ name: "learn-mcp-step-04", version: "0.1.0" });
 
   const noteResources = new ResourceTemplate("note://{id}", {
     list: async () => {
-      const notes = await listStoredNotes();
+      if (!await principal.currentRole()) return { resources: [] };
+      const notes = await listStoredNotes(principal);
       return {
         resources: notes.map((note) => ({
           uri: `note://${note.id}`,
@@ -105,7 +119,8 @@ function createServer() {
         throw new ResourceNotFoundError(uri.href);
       }
 
-      const note = await getStoredNote(parsedId.data);
+      if (!await principal.currentRole()) throw new ResourceNotFoundError(uri.href);
+      const note = await getStoredNote(principal, parsedId.data);
       if (!note) {
         throw new ResourceNotFoundError(uri.href);
       }
@@ -181,7 +196,8 @@ function createServer() {
       },
     },
     async ({ tag, sort, limit }) => {
-      const storedNotes = await listStoredNotes();
+      if (!await principal.currentRole()) return denied("Company membership is required.");
+      const storedNotes = await listStoredNotes(principal);
       const matchingNotes = tag
         ? storedNotes.filter((note) => note.tags.includes(tag))
         : storedNotes;
@@ -224,7 +240,8 @@ function createServer() {
       },
     },
     async ({ noteId }) => {
-      const note = await getStoredNote(noteId);
+      if (!await principal.currentRole()) return denied("Company membership is required.");
+      const note = await getStoredNote(principal, noteId);
       if (!note) return noteNotFound(noteId);
 
       return {
@@ -258,6 +275,7 @@ function createServer() {
       },
     },
     async ({ title, body, tags }) => {
+      if (!await principal.currentRole()) return denied("Company membership is required.");
       const note: Note = {
         id: crypto.randomUUID(),
         title,
@@ -266,7 +284,7 @@ function createServer() {
         createdAt: new Date().toISOString(),
       };
 
-      await env.NOTES.put(noteKey(note.id), JSON.stringify(note));
+      await env.NOTES.put(noteKey(principal, note.id), JSON.stringify(note));
       handleMcp.notify.resourcesChanged();
 
       return {
@@ -295,10 +313,11 @@ function createServer() {
       },
     },
     async ({ noteId }) => {
-      const note = await getStoredNote(noteId);
+      if (!await principal.currentRole()) return denied("Company membership is required.");
+      const note = await getStoredNote(principal, noteId);
       if (!note) return noteNotFound(noteId);
 
-      await env.NOTES.delete(noteKey(noteId));
+      await env.NOTES.delete(noteKey(principal, noteId));
       handleMcp.notify.resourcesChanged();
 
       return {
@@ -308,14 +327,91 @@ function createServer() {
     },
   );
 
+  server.registerTool(
+    "list_company_members",
+    {
+      title: "List Company Members",
+      description: "List members of the company in the verified access token. Admins only.",
+      inputSchema: z.object({}),
+      outputSchema: z.object({ members: z.array(z.object({ userId: z.string(), name: z.string(), email: z.string(), role: z.string() })) }),
+      annotations: { title: "List Company Members", readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    },
+    async () => {
+      const role = await principal.currentRole();
+      if (!role) return denied("Company membership is required.");
+      if (role !== "admin") return denied("Only company admins can list members.");
+      const result = await env.AUTH_DB.prepare(
+        "SELECT member.userId AS userId, user.name AS name, user.email AS email, member.role AS role FROM member JOIN user ON user.id = member.userId WHERE member.organizationId = ? ORDER BY user.name",
+      ).bind(principal.orgId).all<{ userId: string; name: string; email: string; role: string }>();
+      return { content: [{ type: "text", text: JSON.stringify(result.results) }], structuredContent: { members: result.results } };
+    },
+  );
+
   return server;
 }
 
-// The handler is reusable. Its factory gives each request its own server.
-const handleMcp = createMcpHandler(createServer, { route: "/mcp" });
+// Each authorized HTTP request receives a fresh server bound to its verified principal.
+const handleMcp = createMcpHandler((ctx) => {
+  const claims = ctx.authInfo?.extra?.claims as (JWTPayload & { orgId?: string }) | undefined;
+  const userId = claims?.sub;
+  const orgId = claims?.orgId;
+  if (!userId || !orgId) throw new Error("Verified token is missing sub or orgId.");
+  const principal: Principal = {
+    userId,
+    orgId,
+    currentRole: async () => {
+      const row = await env.AUTH_DB.prepare(
+        "SELECT role FROM member WHERE organizationId = ? AND userId = ? LIMIT 1",
+      ).bind(orgId, userId).first<{ role: string }>();
+      return row?.role ?? null;
+    },
+  };
+  return createServer(principal);
+}, { route: "/mcp" });
+
+const protectedMcp = requireMcpAuth(auth, async (request, claims) => {
+  if (typeof claims.sub !== "string" || typeof claims.orgId !== "string" || claims.orgId.length === 0) {
+    const resourceMetadata = `${new URL(request.url).origin}/.well-known/oauth-protected-resource`;
+    return new Response(JSON.stringify({
+      jsonrpc: "2.0",
+      error: { code: -32000, message: "Access token is missing required company claim orgId." },
+      id: null,
+    }), {
+      status: 401,
+      headers: {
+        "content-type": "application/json",
+        "www-authenticate": `Bearer resource_metadata="${resourceMetadata}"`,
+      },
+    });
+  }
+
+  const authInfo = {
+    token: request.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ?? "",
+    clientId: typeof claims.azp === "string" ? claims.azp : "mcp-client",
+    scopes: Array.isArray(claims.scope) ? claims.scope as string[] : typeof claims.scope === "string" ? claims.scope.split(" ") : [],
+    expiresAt: claims.exp,
+    resource: new URL(`${new URL(request.url).origin}/mcp`),
+    resourceMetadataUrl: `${new URL(request.url).origin}/.well-known/oauth-protected-resource`,
+    extra: { claims },
+  };
+  return handleMcp.fetch(request, { authInfo });
+}, {
+  issuer: runtimeBaseUrl(),
+  resource: `${new URL(runtimeBaseUrl()).origin}/mcp`,
+});
+
+function runtimeBaseUrl(): string {
+  const configured = (env as Env & { BETTER_AUTH_URL?: string }).BETTER_AUTH_URL;
+  return configured ?? "http://localhost:5173";
+}
 
 export default {
   fetch(request, env, ctx) {
-    return handleMcp(request, env, ctx);
+    const pathname = new URL(request.url).pathname;
+    if (request.method === "GET" && pathname === "/sign-in") return signInPage();
+    if (request.method === "GET" && pathname === "/consent") return consentPage();
+    if (pathname.startsWith("/api/auth/") || pathname === "/.well-known/oauth-authorization-server" || pathname === "/.well-known/oauth-protected-resource" || pathname === "/jwks") return auth.handler(request);
+    if (pathname !== "/mcp") return new Response("Not found", { status: 404 });
+    return protectedMcp(request);
   },
 } satisfies ExportedHandler<Env>;

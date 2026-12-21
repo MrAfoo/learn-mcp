@@ -1,5 +1,18 @@
 import { env, exports } from "cloudflare:workers";
-import { expect, test } from "vitest";
+import { beforeAll, expect, test } from "vitest";
+import {
+  mintTestToken,
+  seedTestIdentity,
+  setTestRole,
+  TEST_ADMIN,
+  TEST_MEMBER,
+  TEST_ORG_A,
+  TEST_ORG_B,
+  TEST_USER_B,
+  type TestIdentity,
+} from "./auth-test-identity";
+
+beforeAll(async () => seedTestIdentity(env.AUTH_DB));
 
 const PROTOCOL_VERSION = "2026-07-28";
 let nextRequestId = 1;
@@ -69,10 +82,26 @@ type PromptGetResult = {
   }>;
 };
 
+async function postMcp(token?: string): Promise<Response> {
+  const headers = new Headers({
+    host: "localhost",
+    "content-type": "application/json",
+    accept: "application/json, text/event-stream",
+    "mcp-protocol-version": PROTOCOL_VERSION,
+  });
+  if (token !== undefined) headers.set("authorization", `Bearer ${token}`);
+  return exports.default.fetch("http://localhost/mcp", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ jsonrpc: "2.0", id: 999, method: "tools/list", params: {} }),
+  });
+}
+
 async function callRpc<T>(
   method: string,
   params: Record<string, unknown>,
   mcpName?: string,
+  identity: TestIdentity = TEST_ADMIN,
 ): Promise<RpcResponse<T>> {
   const id = nextRequestId++;
   const headers: Record<string, string> = {
@@ -81,6 +110,7 @@ async function callRpc<T>(
     accept: "application/json, text/event-stream",
     "mcp-protocol-version": PROTOCOL_VERSION,
     "mcp-method": method,
+    authorization: `Bearer ${await mintTestToken(identity)}`,
   };
   if (mcpName !== undefined) headers["mcp-name"] = mcpName;
 
@@ -107,11 +137,15 @@ async function callRpc<T>(
   return await response.json() as RpcResponse<T>;
 }
 
-async function callTool(name: string, args: Record<string, unknown>): Promise<ToolCallResponse> {
+async function callTool(
+  name: string,
+  args: Record<string, unknown>,
+  identity: TestIdentity = TEST_ADMIN,
+): Promise<ToolCallResponse> {
   const response = await callRpc<ToolCallResult>("tools/call", {
     name,
     arguments: args,
-  }, name);
+  }, name, identity);
 
   if (!response.result) {
     throw new Error(`Tool ${name} failed: ${JSON.stringify(response.error)}`);
@@ -124,12 +158,15 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<To
   };
 }
 
-async function createNote(overrides: Partial<Pick<Note, "title" | "body" | "tags">> = {}): Promise<Note> {
+async function createNote(
+  overrides: Partial<Pick<Note, "title" | "body" | "tags">> = {},
+  identity: TestIdentity = TEST_ADMIN,
+): Promise<Note> {
   const response = await callTool("create_note", {
     title: overrides.title ?? `Test note ${crypto.randomUUID()}`,
     body: overrides.body ?? "A note created by the test suite.",
     tags: overrides.tags ?? ["general"],
-  });
+  }, identity);
 
   expect(response.result.isError).toBeUndefined();
   return response.result.structuredContent as unknown as Note;
@@ -155,7 +192,7 @@ test("create_note persists a note in the NOTES KV namespace", async () => {
   );
   expect(Number.isNaN(Date.parse(note.createdAt))).toBe(false);
 
-  const stored = await env.NOTES.get<Note>(`note:${note.id}`, "json");
+  const stored = await env.NOTES.get<Note>(`org:${TEST_ADMIN.orgId}:user:${TEST_ADMIN.userId}:note:${note.id}`, "json");
   expect(stored).toEqual(note);
 });
 
@@ -244,7 +281,7 @@ test("delete_note removes the note", async () => {
     noteId: created.id,
     deleted: true,
   });
-  expect(await env.NOTES.get(`note:${created.id}`)).toBeNull();
+  expect(await env.NOTES.get(`org:${TEST_ADMIN.orgId}:user:${TEST_ADMIN.userId}:note:${created.id}`)).toBeNull();
 });
 
 test("get_note returns a recoverable not-found error after deletion", async () => {
@@ -393,3 +430,111 @@ test("prompts/get rejects an invalid tag", async () => {
   expect(response.error?.message).toContain("general");
 });
 
+
+
+test("/mcp rejects a request with no token and advertises protected-resource metadata", async () => {
+  const response = await postMcp();
+  expect(response.status).toBe(401);
+  expect(response.headers.get("www-authenticate")).toContain("/.well-known/oauth-protected-resource");
+});
+
+test("/mcp rejects an invalid token", async () => {
+  const response = await postMcp("not-a-jwt");
+  expect(response.status).toBe(401);
+  expect(response.headers.get("www-authenticate")).toContain("/.well-known/oauth-protected-resource");
+});
+
+test("/mcp rejects an expired token", async () => {
+  const response = await postMcp(await mintTestToken(TEST_ADMIN, { expiresIn: -60 }));
+  expect(response.status).toBe(401);
+  expect(response.headers.get("www-authenticate")).toContain("/.well-known/oauth-protected-resource");
+});
+
+test("/mcp rejects a token for another audience", async () => {
+  const response = await postMcp(await mintTestToken(TEST_ADMIN, { audience: "https://other.example/mcp" }));
+  expect(response.status).toBe(401);
+  expect(response.headers.get("www-authenticate")).toContain("/.well-known/oauth-protected-resource");
+});
+
+test("a user cannot read, list, delete, or summarize another user's notes", async () => {
+  const secretBody = `private-${crypto.randomUUID()}`;
+  const note = await createNote({ title: "Private note", body: secretBody }, TEST_ADMIN);
+
+  const get = await callTool("get_note", { noteId: note.id }, TEST_USER_B);
+  expect(get.result.isError).toBe(true);
+  expect(get.result.content[0]?.text).toContain("not found");
+
+  const listed = await callTool("list_notes", { limit: 50 }, TEST_USER_B);
+  expect(listed.result.isError).toBeUndefined();
+  expect(JSON.stringify(listed.result.structuredContent)).not.toContain(note.id);
+  expect(JSON.stringify(listed.result.structuredContent)).not.toContain(secretBody);
+
+  const deleted = await callTool("delete_note", { noteId: note.id }, TEST_USER_B);
+  expect(deleted.result.isError).toBe(true);
+  expect(await env.NOTES.get(`org:${TEST_ADMIN.orgId}:user:${TEST_ADMIN.userId}:note:${note.id}`)).not.toBeNull();
+
+  const resourceList = await callRpc<{ resources: ResourceSummary[] }>("resources/list", {} , undefined, TEST_USER_B);
+  expect(resourceList.result?.resources.some((resource) => resource.uri === `note://${note.id}`)).toBe(false);
+  const read = await callRpc<unknown>("resources/read", { uri: `note://${note.id}` }, `note://${note.id}`, TEST_USER_B);
+  expect(read.error).toBeDefined();
+
+  const prompt = await callRpc<PromptGetResult>("prompts/get", {
+    name: "summarize_notes", arguments: {},
+  }, "summarize_notes", TEST_USER_B);
+  expect(prompt.result?.messages[0]?.content.text).not.toContain(secretBody);
+});
+
+test("the same user ID sees separate notes in different companies", async () => {
+  const orgAIdentity = TEST_ADMIN;
+  const orgBIdentity = { userId: TEST_ADMIN.userId, orgId: TEST_ORG_B };
+  const noteA = await createNote({ title: "Company A only" }, orgAIdentity);
+  const noteB = await createNote({ title: "Company B only" }, orgBIdentity);
+
+  const aNotes = await callTool("list_notes", { limit: 50 }, orgAIdentity);
+  const bNotes = await callTool("list_notes", { limit: 50 }, orgBIdentity);
+  const aJson = JSON.stringify(aNotes.result.structuredContent);
+  const bJson = JSON.stringify(bNotes.result.structuredContent);
+  expect(aJson).toContain(noteA.id);
+  expect(aJson).not.toContain(noteB.id);
+  expect(bJson).toContain(noteB.id);
+  expect(bJson).not.toContain(noteA.id);
+});
+
+test("members get a 403-style admin-tool error, and admins receive the member list", async () => {
+  const memberResult = await callTool("list_company_members", {}, TEST_MEMBER);
+  expect(memberResult.result.isError).toBe(true);
+  expect(memberResult.result.content[0]?.text).toContain("403");
+
+  const adminResult = await callTool("list_company_members", {}, TEST_ADMIN);
+  expect(adminResult.result.isError).toBeUndefined();
+  const members = adminResult.result.structuredContent?.members as Array<{ userId: string; role: string }>;
+  expect(members).toContainEqual(expect.objectContaining({ userId: TEST_MEMBER.userId, role: "member" }));
+});
+
+test("membership removal and role demotion take effect on the next call", async () => {
+  const removable = await createNote({ title: "Member note" }, TEST_USER_B);
+  await setTestRole(env.AUTH_DB, TEST_USER_B, null);
+  const removedCall = await callTool("list_notes", {}, TEST_USER_B);
+  expect(removedCall.result.isError).toBe(true);
+  expect(removedCall.result.content[0]?.text).toContain("Company membership is required");
+  const removedRead = await callTool("get_note", { noteId: removable.id }, TEST_USER_B);
+  expect(removedRead.result.isError).toBe(true);
+
+  await setTestRole(env.AUTH_DB, TEST_ADMIN, "admin");
+  await setTestRole(env.AUTH_DB, TEST_MEMBER, "admin");
+  const beforeDemotion = await callTool("list_company_members", {}, TEST_MEMBER);
+  expect(beforeDemotion.result.isError).toBeUndefined();
+  await setTestRole(env.AUTH_DB, TEST_MEMBER, "member");
+  const afterDemotion = await callTool("list_company_members", {}, TEST_MEMBER);
+  expect(afterDemotion.result.isError).toBe(true);
+  expect(afterDemotion.result.content[0]?.text).toContain("Only company admins");
+});
+
+
+test("/mcp rejects a verified token with no company claim", async () => {
+  const token = await mintTestToken(TEST_ADMIN, { includeCompany: false });
+  const response = await postMcp(token);
+  expect(response.status).toBe(401);
+  expect(response.headers.get("www-authenticate")).toContain("/.well-known/oauth-protected-resource");
+  expect(await response.text()).toContain("missing required company claim");
+});

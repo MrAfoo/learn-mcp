@@ -6,11 +6,15 @@ import { env } from "cloudflare:workers";
 
 const runtimeEnv = env as Env & { BETTER_AUTH_URL?: string; BETTER_AUTH_SECRET?: string };
 
-const resource = "https://learn-mcp-step-04.affen-dev.workers.dev/mcp";
+// Vitest's Workers runtime does not load `.dev.vars`; production and local
+// `cf dev` still provide BETTER_AUTH_URL through the environment.
+const baseURL = runtimeEnv.BETTER_AUTH_URL ?? "http://localhost:5173";
+const resource = `${baseURL}/mcp`;
 
 export const auth = betterAuth({
   database: env.AUTH_DB,
-  baseURL: runtimeEnv.BETTER_AUTH_URL ?? "https://learn-mcp-step-04.affen-dev.workers.dev",
+  baseURL,
+  trustedOrigins: [baseURL],
   secret: runtimeEnv.BETTER_AUTH_SECRET,
   emailAndPassword: { enabled: true },
   plugins: [
@@ -18,6 +22,15 @@ export const auth = betterAuth({
       jwt: {
         disabledPaths: ["/token"],
         disableSettingJwtHeader: true,
+        // Bind the company selected for this signed-in session into the JWT.
+        // Request handlers still re-check membership and role in D1 on every call.
+        definePayload: async (principal: {
+          user: { id: string };
+          session: { activeOrganizationId?: string | null };
+        }) => ({
+          sub: principal.user.id,
+          orgId: principal.session.activeOrganizationId,
+        }),
       } as never,
     } as never),
     mcp({
