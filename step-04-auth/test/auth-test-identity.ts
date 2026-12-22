@@ -2,10 +2,12 @@ import { SignJWT, exportJWK, generateKeyPair } from "jose";
 import migration1 from "../migrations/0001_better_auth.sql?raw";
 import migration2 from "../migrations/0002_oauth_schema.sql?raw";
 import migration3 from "../migrations/0003_oauth_client_resource_id.sql?raw";
+import migration4 from "../migrations/0004_oauth_client_fk.sql?raw";
 
 export type TestIdentity = { userId: string; orgId: string };
 
-const ISSUER = "http://localhost:5173";
+const BASE_URL = "http://localhost:5173";
+const ISSUER = `${BASE_URL}/api/auth`;
 export const TEST_ORG_A = "test-company-a";
 export const TEST_ORG_B = "test-company-b";
 export const TEST_ADMIN: TestIdentity = { userId: "test-admin", orgId: TEST_ORG_A };
@@ -15,19 +17,29 @@ export const TEST_USER_B: TestIdentity = { userId: "test-user-b", orgId: TEST_OR
 const keys = await generateKeyPair("EdDSA");
 const kid = "test-only-mcp-key";
 
+const migrationRuns = new WeakMap<D1Database, Promise<void>>();
+
 /**
  * Test-only signing fixture. This module lives under test/ and is imported only
  * by Vitest tests. The Worker entrypoint has no import path to this helper.
  */
 export async function seedTestIdentity(db: D1Database): Promise<void> {
-  // Apply the real Better Auth schema to the isolated Workers test database.
-  const applyMigration = async (sql: string) => {
-    const statements = sql.replace(/--.*$/gm, "").split(";").map((statement) => statement.trim()).filter(Boolean);
-    for (const statement of statements) await db.prepare(statement).run();
-  };
-  await applyMigration(migration1);
-  await applyMigration(migration2);
-  await applyMigration(migration3);
+  // Apply migrations once per D1 binding; test files can initialize concurrently.
+  let migrationRun = migrationRuns.get(db);
+  if (!migrationRun) {
+    migrationRun = (async () => {
+      const applyMigration = async (sql: string) => {
+        const statements = sql.replace(/--.*$/gm, "").split(";").map((statement) => statement.trim()).filter(Boolean);
+        for (const statement of statements) await db.prepare(statement).run();
+      };
+      await applyMigration(migration1);
+      await applyMigration(migration2);
+      await applyMigration(migration3);
+      await applyMigration(migration4);
+    })();
+    migrationRuns.set(db, migrationRun);
+  }
+  await migrationRun;
   const publicJwk = await exportJWK(keys.publicKey);
   publicJwk.kid = kid;
   publicJwk.alg = "EdDSA";
@@ -77,17 +89,21 @@ export async function setTestRole(
 
 export async function mintTestToken(
   identity: TestIdentity,
-  options: { expiresIn?: number; audience?: string; includeCompany?: boolean } = {},
+  options: { expiresIn?: number; audience?: string; includeCompany?: boolean; issuer?: string } = {},
 ): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   const claims: Record<string, unknown> = { scope: "mcp", azp: "test-mcp-client", client_id: "test-mcp-client" };
   if (options.includeCompany !== false) claims.orgId = identity.orgId;
   return new SignJWT(claims)
     .setProtectedHeader({ alg: "EdDSA", kid, typ: "at+jwt" })
-    .setIssuer(ISSUER)
-    .setAudience(options.audience ?? `${ISSUER}/mcp`)
+    .setIssuer(options.issuer ?? ISSUER)
+    .setAudience(options.audience ?? `${BASE_URL}/mcp`)
     .setSubject(identity.userId)
     .setIssuedAt(now)
     .setExpirationTime(now + (options.expiresIn ?? 300))
     .sign(keys.privateKey);
 }
+
+
+
+

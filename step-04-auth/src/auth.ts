@@ -10,6 +10,31 @@ const runtimeEnv = env as Env & { BETTER_AUTH_URL?: string; BETTER_AUTH_SECRET?:
 // `cf dev` still provide BETTER_AUTH_URL through the environment.
 const baseURL = runtimeEnv.BETTER_AUTH_URL ?? "http://localhost:5173";
 const resource = `${baseURL}/mcp`;
+const issuer = `${baseURL}/api/auth`;
+
+/**
+ * Provision the user's personal company with deterministic identifiers.
+ * INSERT OR IGNORE makes repeated or concurrent lifecycle hooks idempotent.
+ */
+async function ensurePersonalOrganization(userId: string, userName: string): Promise<string> {
+  const suffix = [...new TextEncoder().encode(userId)]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+  const organizationId = `personal-${suffix}`;
+  const slug = `personal-${suffix}`;
+  const now = Date.now();
+
+  await env.AUTH_DB.batch([
+    env.AUTH_DB.prepare(
+      "INSERT OR IGNORE INTO organization (id, name, slug, createdAt) VALUES (?, ?, ?, ?)",
+    ).bind(organizationId, `${userName}'s Company`, slug, now),
+    env.AUTH_DB.prepare(
+      "INSERT OR IGNORE INTO member (id, organizationId, userId, role, createdAt) VALUES (?, ?, ?, 'admin', ?)",
+    ).bind(`personal-member-${suffix}`, organizationId, userId, now),
+  ]);
+
+  return organizationId;
+}
 
 export const auth = betterAuth({
   database: env.AUTH_DB,
@@ -17,9 +42,29 @@ export const auth = betterAuth({
   trustedOrigins: [baseURL],
   secret: runtimeEnv.BETTER_AUTH_SECRET,
   emailAndPassword: { enabled: true },
+  databaseHooks: {
+    // The user hook handles sign-up. The session hook also covers an existing
+    // account whose first sign-in predates this provisioning logic.
+    user: {
+      create: {
+        after: async (user) => {
+          await ensurePersonalOrganization(user.id, user.name);
+        },
+      },
+    },
+    session: {
+      create: {
+        before: async (session) => {
+          const organizationId = await ensurePersonalOrganization(session.userId, "Personal");
+          return { data: { ...session, activeOrganizationId: session.activeOrganizationId ?? organizationId } };
+        },
+      },
+    },
+  },
   plugins: [
     jwt({
       jwt: {
+        issuer,
         disabledPaths: ["/token"],
         disableSettingJwtHeader: true,
         // Bind the company selected for this signed-in session into the JWT.
@@ -36,7 +81,9 @@ export const auth = betterAuth({
     mcp({
       loginPage: "/sign-in",
       consentPage: "/consent",
+      jwt: { issuer },
       resource,
+      resources: [{ identifier: resource, name: "Stockroom MCP" }],
       allowDynamicClientRegistration: true,
       allowUnauthenticatedClientRegistration: true,
       defaultScopes: ["mcp"],
@@ -48,3 +95,5 @@ export const auth = betterAuth({
     organization({ creatorRole: "admin" }),
   ],
 });
+
+

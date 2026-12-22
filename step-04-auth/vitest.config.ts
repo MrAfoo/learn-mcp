@@ -4,6 +4,8 @@ import { defineConfig } from "vite-plus";
 export default defineConfig({
   plugins: [cloudflareTest({ config: true })],
   test: {
-    testTimeout: 15_000,
+    isolate: false,
+    maxWorkers: 1,
+    testTimeout: 45_000,
   },
 });

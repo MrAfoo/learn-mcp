@@ -396,7 +396,7 @@ const protectedMcp = requireMcpAuth(auth, async (request, claims) => {
   };
   return handleMcp.fetch(request, { authInfo });
 }, {
-  issuer: runtimeBaseUrl(),
+  issuer: `${runtimeBaseUrl()}/api/auth`,
   resource: `${new URL(runtimeBaseUrl()).origin}/mcp`,
 });
 
@@ -407,11 +407,25 @@ function runtimeBaseUrl(): string {
 
 export default {
   fetch(request, env, ctx) {
-    const pathname = new URL(request.url).pathname;
+    const url = new URL(request.url);
+    const pathname = url.pathname;
+    // Serve both protected-resource discovery paths without changing the
+    // authorization server's issuer-path discovery routes.
+    if (request.method === "GET") {
+      const aliases: Record<string, string> = {
+        "/.well-known/oauth-protected-resource/mcp": "/.well-known/oauth-protected-resource",
+      };
+      const target = aliases[pathname];
+      if (target) {
+        url.pathname = target;
+        return auth.handler(new Request(url, request));
+      }
+    }
     if (request.method === "GET" && pathname === "/sign-in") return signInPage();
     if (request.method === "GET" && pathname === "/consent") return consentPage();
-    if (pathname.startsWith("/api/auth/") || pathname === "/.well-known/oauth-authorization-server" || pathname === "/.well-known/oauth-protected-resource" || pathname === "/jwks") return auth.handler(request);
+    if (pathname.startsWith("/api/auth/") || pathname.startsWith("/.well-known/oauth-authorization-server/") || pathname.startsWith("/.well-known/openid-configuration/") || pathname === "/.well-known/oauth-protected-resource" || pathname === "/jwks") return auth.handler(request);
     if (pathname !== "/mcp") return new Response("Not found", { status: 404 });
     return protectedMcp(request);
   },
 } satisfies ExportedHandler<Env>;
+

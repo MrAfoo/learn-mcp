@@ -88,12 +88,24 @@ async function postMcp(token?: string): Promise<Response> {
     "content-type": "application/json",
     accept: "application/json, text/event-stream",
     "mcp-protocol-version": PROTOCOL_VERSION,
+    "mcp-method": "tools/list",
   });
   if (token !== undefined) headers.set("authorization", `Bearer ${token}`);
   return exports.default.fetch("http://localhost/mcp", {
     method: "POST",
     headers,
-    body: JSON.stringify({ jsonrpc: "2.0", id: 999, method: "tools/list", params: {} }),
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 999,
+      method: "tools/list",
+      params: {
+        _meta: {
+          "io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
+          "io.modelcontextprotocol/clientInfo": { name: "step-04-test", version: "0.1.0" },
+          "io.modelcontextprotocol/clientCapabilities": {},
+        },
+      },
+    }),
   });
 }
 
@@ -448,6 +460,17 @@ test("/mcp rejects an expired token", async () => {
   const response = await postMcp(await mintTestToken(TEST_ADMIN, { expiresIn: -60 }));
   expect(response.status).toBe(401);
   expect(response.headers.get("www-authenticate")).toContain("/.well-known/oauth-protected-resource");
+});
+
+test("/mcp rejects a token with the old root issuer", async () => {
+  const token = await mintTestToken(TEST_ADMIN, { issuer: "http://localhost:5173/" });
+  const response = await postMcp(token);
+  expect(response.status).toBe(401);
+});
+
+test("/mcp accepts a token with the configured authorization-server issuer", async () => {
+  const response = await postMcp(await mintTestToken(TEST_ADMIN));
+  expect(response.status).toBe(200);
 });
 
 test("/mcp rejects a token for another audience", async () => {
