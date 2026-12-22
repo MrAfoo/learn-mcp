@@ -9,9 +9,8 @@ import {
 import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
 import { auth } from "./auth";
+import { authPage } from "./auth-pages";
 
-const signInPage = () => new Response('<!doctype html><html><body><h1>Sign in to Stockroom</h1><form method="post" action="/api/auth/sign-in/email"><input name="email" type="email" required><input name="password" type="password" required><button type="submit">Sign in</button></form><h2>Create an account</h2><form method="post" action="/api/auth/sign-up/email"><input name="name" required><input name="email" type="email" required><input name="password" type="password" required><button type="submit">Sign up</button></form></body></html>', { headers: { 'content-type': 'text/html; charset=utf-8' } });
-const consentPage = () => new Response('<!doctype html><html><body><h1>Approve access</h1><p>Approve this connector for your Stockroom account.</p><form method="post" action="/api/auth/oauth2/consent"><button type="submit">Approve</button></form></body></html>', { headers: { 'content-type': 'text/html; charset=utf-8' } });
 
 const NOTE_KEY_PREFIX = "note:";
 type Principal = { userId: string; orgId: string; currentRole: () => Promise<string | null> };
@@ -421,8 +420,8 @@ export default {
         return auth.handler(new Request(url, request));
       }
     }
-    if (request.method === "GET" && pathname === "/sign-in") return signInPage();
-    if (request.method === "GET" && pathname === "/consent") return consentPage();
+    if (request.method === "GET" && pathname === "/sign-in") return authPage("login");
+    if (request.method === "GET" && pathname === "/consent") return authPage("consent");
     if (pathname.startsWith("/api/auth/") || pathname.startsWith("/.well-known/oauth-authorization-server/") || pathname.startsWith("/.well-known/openid-configuration/") || pathname === "/.well-known/oauth-protected-resource" || pathname === "/jwks") return auth.handler(request);
     if (pathname !== "/mcp") return new Response("Not found", { status: 404 });
     return protectedMcp(request);

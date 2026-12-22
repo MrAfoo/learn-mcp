@@ -3,6 +3,7 @@ import { cimd } from "@better-auth/cimd";
 import { mcp } from "@better-auth/mcp";
 import { jwt, organization } from "better-auth/plugins";
 import { env } from "cloudflare:workers";
+import { fetchClientMetadataResource } from './cimd-fetch';
 
 const runtimeEnv = env as Env & { BETTER_AUTH_URL?: string; BETTER_AUTH_SECRET?: string };
 
@@ -87,10 +88,31 @@ export const auth = betterAuth({
       allowDynamicClientRegistration: true,
       allowUnauthenticatedClientRegistration: true,
       defaultScopes: ["mcp"],
+      postLogin: {
+        page: '/consent',
+        shouldRedirect: async () => false,
+        consentReferenceId: async ({ user, session }: { user: { id: string }; session: { activeOrganizationId?: string | null } }) => {
+          const orgId = session.activeOrganizationId;
+          if (!orgId) throw new Error('Session has no active company');
+          const member = await env.AUTH_DB.prepare(
+            'SELECT id FROM member WHERE organizationId = ? AND userId = ?',
+          ).bind(orgId, user.id).first();
+          if (!member) throw new Error('Active company membership is required');
+          return orgId;
+        },
+      },
+      customAccessTokenClaims: async ({ user, referenceId }: { user?: { id: string } | null; referenceId?: string }) => {
+        if (!user || !referenceId) throw new Error('User and company are required for Stockroom tokens');
+        const member = await env.AUTH_DB.prepare(
+          'SELECT id FROM member WHERE organizationId = ? AND userId = ?',
+        ).bind(referenceId, user.id).first();
+        if (!member) throw new Error('Company membership is required');
+        return { orgId: referenceId };
+      },
     } as never),
     cimd({
       metadataProfile: "mcp-2026-07-28",
-      fetchClientMetadataResource: async (input: any) => fetch(input, { redirect: "error" }),
+      fetchClientMetadataResource,
     }),
     organization({ creatorRole: "admin" }),
   ],
