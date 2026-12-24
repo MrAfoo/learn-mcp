@@ -11,6 +11,7 @@
     "build": "cf build",
     "db:migrate": "node --experimental-strip-types scripts/migrate.ts",
     "db:seed": "node --experimental-strip-types scripts/seed.ts",
+    "db:test:prepare": "node --experimental-strip-types scripts/prepare-test-db.ts",
     "typecheck": "cf workers types && tsc",
     "test": "vitest run",
     "deploy": "cf deploy"

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const DEV_VARS_PATH = fileURLToPath(new URL("../.dev.vars", import.meta.url).href);
+const TEST_VARS_PATH = fileURLToPath(new URL("../.dev.vars.test", import.meta.url).href);
 
 function parseDevVars(contents: string): Record<string, string> {
   const values: Record<string, string> = {};
@@ -23,6 +24,30 @@ function parseDevVars(contents: string): Record<string, string> {
   return values;
 }
 
+function readVarFromFile(path: string, key: string): string | undefined {
+  try {
+    return parseDevVars(readFileSync(path, "utf8"))[key]?.trim() || undefined;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT") throw error;
+    return undefined;
+  }
+}
+
+/**
+ * Read DATABASE_URL from the git-ignored .dev.vars file in the step folder.
+ */
+export function resolveDevDatabaseUrl(): string | undefined {
+  return readVarFromFile(DEV_VARS_PATH, "DATABASE_URL");
+}
+
+/**
+ * Read TEST_DATABASE_URL from the git-ignored .dev.vars.test file.
+ */
+export function resolveTestFileDatabaseUrl(): string | undefined {
+  return readVarFromFile(TEST_VARS_PATH, "TEST_DATABASE_URL");
+}
+
 /**
  * Environment variables win. If DATABASE_URL is not in the environment, fall
  * back to the git-ignored .dev.vars file in the step folder.
@@ -31,13 +56,8 @@ export function resolveDatabaseUrl(): string {
   const fromEnvironment = process.env.DATABASE_URL?.trim();
   if (fromEnvironment) return fromEnvironment;
 
-  try {
-    const fromDevVars = parseDevVars(readFileSync(DEV_VARS_PATH, "utf8")).DATABASE_URL?.trim();
-    if (fromDevVars) return fromDevVars;
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code !== "ENOENT") throw error;
-  }
+  const fromDevVars = resolveDevDatabaseUrl();
+  if (fromDevVars) return fromDevVars;
 
   throw new Error(
     "DATABASE_URL is not set. Add DATABASE_URL to .dev.vars or export it in your environment.",

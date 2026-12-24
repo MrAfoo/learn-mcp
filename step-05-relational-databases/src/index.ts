@@ -6,6 +6,7 @@ import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
 import { auth } from "./auth";
 import { authPage } from "./auth-pages";
+import { registerSalesTools } from "./sales-tools";
 
 type Principal = { userId: string; orgId: string; currentRole: () => Promise<string | null> };
 
@@ -35,6 +36,8 @@ function createServer(principal: Principal) {
       return { content: [{ type: "text", text: JSON.stringify(result.results) }], structuredContent: { members: result.results } };
     },
   );
+
+  registerSalesTools(server, principal);
 
   return server;
 }

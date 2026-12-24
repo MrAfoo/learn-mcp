@@ -17,24 +17,24 @@ function createClient(): Client {
   return new Client({ connectionString: databaseUrl() });
 }
 
-function logClientError(error: Error): void {
-  // A dropped connection should be logged instead of crashing the request as
-  // an unhandled EventEmitter error.
-  console.error("Postgres client error:", error);
-}
-
 /**
  * Run a unit of work on a short-lived, direct Postgres connection.
  * Step 6 will swap this connection source to Hyperdrive without changing callers.
  */
 export async function withDatabaseClient<T>(run: (client: Client) => Promise<T>): Promise<T> {
   const client = createClient();
-  client.on("error", logClientError);
+  let closing = false;
+  client.on("error", (error) => {
+    // The Workers socket wrapper can report a closed socket while we end a
+    // finished client; only real connection failures need to be logged.
+    if (!closing) console.error("Postgres client error:", error);
+  });
   await client.connect();
 
   try {
     return await run(client);
   } finally {
+    closing = true;
     try {
       await client.end();
     } catch (error) {
