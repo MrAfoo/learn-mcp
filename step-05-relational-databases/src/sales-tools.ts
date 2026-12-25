@@ -257,17 +257,15 @@ export function registerSalesTools(server: McpServer, principal: SalesPrincipal)
           });
         });
 
-        const columnCount = tables.reduce((sum, table) => sum + table.columns.length, 0);
+        const structuredContent = { tables };
         return {
           content: [
             {
               type: "text" as const,
-              text: `Sales schema has ${tables.length} normalized table(s) and ${columnCount} column(s): ${tables
-                .map((table) => table.name)
-                .join(", ")}.`,
+              text: JSON.stringify(structuredContent),
             },
           ],
-          structuredContent: { tables },
+          structuredContent,
         };
       } catch (error) {
         return toolError("describe the sales schema", error);
@@ -304,19 +302,26 @@ export function registerSalesTools(server: McpServer, principal: SalesPrincipal)
         const result = await withTenantTransaction(principal.orgId, (client) =>
           runQuery(client, definition.normalizedSql, principal.orgId),
         );
+        const structuredContent = {
+          question,
+          columns: result.columns,
+          rows: result.rows,
+          rowCount: result.rowCount,
+        };
         return {
           content: [
             {
               type: "text" as const,
-              text: `${definition.label} (${question}) returned ${result.rowCount} row(s) for the signed-in company.`,
+              text: JSON.stringify({
+                question,
+                description: definition.label,
+                rowCount: result.rowCount,
+                columns: result.columns,
+                rows: result.rows,
+              }),
             },
           ],
-          structuredContent: {
-            question,
-            columns: result.columns,
-            rows: result.rows,
-            rowCount: result.rowCount,
-          },
+          structuredContent,
         };
       } catch (error) {
         return toolError(`answer ${question}`, error);
@@ -469,29 +474,26 @@ export function registerSalesTools(server: McpServer, principal: SalesPrincipal)
         const matches =
           differences.length === 0 && data.normalized.rowCount === data.flat.rowCount;
 
+        const structuredContent = {
+          question,
+          normalized: data.normalized,
+          flat: data.flat,
+          matches,
+          differences: differences.slice(0, 10),
+          anomalies: {
+            multiValueCells,
+            customerCityConflicts,
+            rowCounts,
+          },
+        };
         return {
           content: [
             {
               type: "text" as const,
-              text: `${definition.label}: normalized and flat results ${
-                matches ? "match" : `differ in ${differences.length} row(s)`
-              }. Found ${multiValueCells.length} multi-value cell row(s) and ${
-                customerCityConflicts.length
-              } customer city conflict(s).`,
+              text: JSON.stringify(structuredContent),
             },
           ],
-          structuredContent: {
-            question,
-            normalized: data.normalized,
-            flat: data.flat,
-            matches,
-            differences: differences.slice(0, 10),
-            anomalies: {
-              multiValueCells,
-              customerCityConflicts,
-              rowCounts,
-            },
-          },
+          structuredContent,
         };
       } catch (error) {
         return toolError(`compare the flat and normalized designs for ${question}`, error);

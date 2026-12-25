@@ -215,6 +215,18 @@ function structured<T>(result: ToolCallResult): T {
   return result.structuredContent as unknown as T;
 }
 
+function rawText(result: ToolCallResult): string {
+  expect(result.isError).toBeUndefined();
+  const text = result.content[0]?.text;
+  expect(typeof text).toBe("string");
+  expect(text).not.toContain("\n");
+  return text!;
+}
+
+function textJson<T>(result: ToolCallResult): T {
+  return JSON.parse(rawText(result)) as T;
+}
+
 test("tools/list exposes the three sales tools as read-only with strict inputs", async () => {
   const response = await callRpc<ToolsListOutput>("tools/list", {});
   expect(response.error).toBeUndefined();
@@ -251,6 +263,23 @@ test("tools/list exposes the three sales tools as read-only with strict inputs",
 test("describe_schema reads tables, columns, primary keys and foreign keys from the Postgres catalog", async () => {
   const response = await callTool("describe_schema", {}, TEST_ADMIN);
   const output = structured<DescribeOutput>(response.result);
+  const text = rawText(response.result);
+  const textOutput = textJson<DescribeOutput>(response.result);
+  expect(text).toBe(JSON.stringify(response.result.structuredContent));
+  expect(textOutput).toEqual(output);
+  for (const table of output.tables) {
+    expect(text).toContain(`"name":"${table.name}"`);
+    expect(text).toContain(`"primaryKey":${JSON.stringify(table.primaryKey)}`);
+    for (const column of table.columns) {
+      expect(text).toContain(`"name":"${column.name}","dataType":"${column.dataType}"`);
+    }
+    for (const constraint of table.uniqueConstraints) {
+      expect(text).toContain(JSON.stringify(constraint));
+    }
+    for (const foreignKey of table.foreignKeys) {
+      expect(text).toContain(JSON.stringify(foreignKey));
+    }
+  }
   expect(output.tables.map((table) => table.name)).toEqual([
     "customers",
     "categories",
@@ -352,14 +381,26 @@ test("seed copy fills the dependency order once and a rerun copies nothing", asy
 test.each(QUESTION_NAMES)("answer_business_question returns independently expected rows for %s", async (question) => {
   const response = await callTool("answer_business_question", { question }, TEST_ADMIN);
   const output = structured<AnswerOutput>(response.result);
+  const text = rawText(response.result);
+  const textOutput = textJson<AnswerOutput & { description: string }>(response.result);
   const expectedRows = EXPECTED[question];
 
   expect(output.question).toBe(question);
   expect(output.rows).toEqual(expectedRows);
   expect(output.rowCount).toBe(expectedRows.length);
   expect(output.columns).toEqual(Object.keys(expectedRows[0]));
-  expect(response.result.content[0]?.text).toContain(question);
-  expect(response.result.content[0]?.text).toContain(`${expectedRows.length} row`);
+
+  expect(textOutput.question).toBe(question);
+  expect(textOutput.description.length).toBeGreaterThan(0);
+  expect(textOutput.description).not.toContain("\n");
+  expect(textOutput.rowCount).toBe(expectedRows.length);
+  expect(textOutput.columns).toEqual(Object.keys(expectedRows[0]));
+  expect(textOutput.rows).toEqual(expectedRows);
+
+  if (question === "average_order_value") {
+    expect(text).toContain('"revenue":16532');
+    expect(text).toContain('"average_order_value":393.62');
+  }
 });
 
 test("members, not only admins, can use the read-only sales tools", async () => {
@@ -399,6 +440,15 @@ test("answer_business_question rejects unknown questions and SQL or extra argume
 test("compare_designs reports differences and anomalies such as C-002's two cities", async () => {
   const response = await callTool("compare_designs", {}, TEST_ADMIN);
   const output = structured<CompareOutput>(response.result);
+  const text = rawText(response.result);
+  const textOutput = textJson<CompareOutput>(response.result);
+
+  expect(text).toBe(JSON.stringify(response.result.structuredContent));
+  expect(textOutput).toEqual(output);
+  expect(textOutput.normalized.rows).toEqual(EXPECTED.sales_by_customer_city);
+  expect(textOutput.flat.rows).toEqual(FLAT_SALES_BY_CITY);
+  expect(textOutput.differences).toEqual(output.differences);
+  expect(textOutput.anomalies).toEqual(output.anomalies);
 
   expect(output.question).toBe("sales_by_customer_city");
   expect(output.matches).toBe(false);
@@ -435,20 +485,36 @@ test("compare_designs reports differences and anomalies such as C-002's two citi
     normalizedOrderItems: 45,
     normalizedCustomers: 10,
   });
-  expect(response.result.content[0]?.text).toContain("differ in 2 row(s)");
-  expect(response.result.content[0]?.text).toContain("3 multi-value cell row(s)");
-  expect(response.result.content[0]?.text).toContain("1 customer city conflict(s)");
+
+  expect(text).toContain('"customerId":"C-002"');
+  expect(text).toContain('"customerName":"Bluebird Cafe"');
+  expect(text).toContain('"flatCities":["Portland","Seattle"]');
+  expect(text).toContain('"normalizedCity":"Seattle"');
+  expect(text).toContain('"orderId":"SO-2026-018"');
+  expect(text).toContain('"productId":"P-101;P-104"');
+  expect(text).toContain('"orderId":"SO-2026-030"');
+  expect(text).toContain('"productId":"P-102;P-107"');
+  expect(text).toContain('"orderId":"SO-2026-037"');
+  expect(text).toContain('"productId":"P-102;P-105"');
+  expect(text).toContain('"key":"Portland"');
+  expect(text).toContain('"key":"Seattle"');
+  expect(text).toContain('"flatSalesRows":42');
 });
 
 test("compare_designs reports matching results for a question without a city split", async () => {
   const response = await callTool("compare_designs", { question: "monthly_revenue" }, TEST_ADMIN);
   const output = structured<CompareOutput>(response.result);
+  const textOutput = textJson<CompareOutput>(response.result);
   expect(output.question).toBe("monthly_revenue");
   expect(output.matches).toBe(true);
   expect(output.differences).toEqual([]);
   expect(output.normalized.rows).toEqual(EXPECTED.monthly_revenue);
   expect(output.flat.rows).toEqual(EXPECTED.monthly_revenue);
   expect(output.anomalies.customerCityConflicts).toHaveLength(1);
+  expect(textOutput.normalized.rows).toEqual(EXPECTED.monthly_revenue);
+  expect(textOutput.flat.rows).toEqual(EXPECTED.monthly_revenue);
+  expect(textOutput.differences).toEqual([]);
+  expect(textOutput.anomalies.customerCityConflicts).toHaveLength(1);
 });
 
 test("the same IDs in two companies stay isolated and changes in one company do not leak", async () => {
